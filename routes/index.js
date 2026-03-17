@@ -20,11 +20,14 @@ const {
 const { setCityName } = require("../src/middlewares/setCity");
 const { setUserName } = require("../src/middlewares/setUserName");
 const { isAuthenticated } = require("../src/middlewares/isAuthenticated");
+const { createRateLimiter } = require('../src/middlewares/rateLimiter');
+
+const suggestionLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 30 });
 
 
 router.use(setCityName);
 router.use(setUserName);
-router.get("/car-suggestions", handleSuggestions);
+router.get("/car-suggestions", suggestionLimiter, handleSuggestions);
 router.get("/", handleHomePage);
 router.get("/buyusedcar", handleBuyUsedCarPage);
 router.route("/locationName").get(handleLocation).post(handleLocation);
