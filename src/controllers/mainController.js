@@ -6,58 +6,46 @@ const { razorpay } = require("../config/razorpay");
 const Fuse = require("fuse.js");
 const { v4: uuidv4 } = require("uuid");
 const crypto = require('crypto');
+const { errorResponse } = require('../utils/apiResponse');
+const { sanitizeText, getPagination } = require('../utils/requestUtils');
 
 
 const handleSuggestions = async (req, res) => {
   try {
-    // Validate and sanitize input
-    const searchTerm = (req.query.term || "").trim().toLowerCase();
+    const searchTerm = sanitizeText(req.query.term || '').toLowerCase();
 
-    // If no search term is provided, return an error response
-    if (!searchTerm) {
-      return res.status(400).json({ error: "Search term is required." });
+    if (!searchTerm || searchTerm.length < 2) {
+      return errorResponse(res, 'Search term must be at least 2 characters.', 400);
     }
 
-    // Validate that the search term is alphanumeric to prevent injection attacks
-    if (!/^[a-z0-9\s]+$/.test(searchTerm)) {
-      return res.status(400).json({ error: "Invalid search term." });
+    if (!/^[a-z0-9\s-]+$/i.test(searchTerm)) {
+      return errorResponse(res, 'Invalid search term.', 400);
     }
 
-    // Fetch only the relevant fields from the database and limit the number of documents fetched for better performance
     const allSuggestions = await product
       .find({}, { carCompany: 1, carName: 1 })
-      .lean()  // Use lean() for performance, as it returns plain JavaScript objects
-      .limit(1000);  // Limit the results to a reasonable number to avoid overloading the server
+      .lean()
+      .limit(1000);
 
-    // If no suggestions are found, return an empty array
-    if (!allSuggestions || allSuggestions.length === 0) {
+    if (!allSuggestions.length) {
       return res.json([]);
     }
 
-    // Fuse.js options for fuzzy matching
-    const options = {
-      keys: ["carCompany", "carName"],
-      threshold: 0.3,  // Adjust threshold for desired fuzziness (lower means more precise)
-      distance: 100,   // Limits how far a match can be from the search term
-      ignoreLocation: true,  // Search regardless of string position
-    };
+    const fuse = new Fuse(allSuggestions, {
+      keys: ['carCompany', 'carName'],
+      threshold: 0.3,
+      distance: 100,
+      ignoreLocation: true,
+    });
 
-    // Initialize Fuse.js with the fetched suggestions
-    const fuse = new Fuse(allSuggestions, options);
+    const uniqueSuggestions = [...new Set(
+      fuse.search(searchTerm).map(({ item }) => `${item.carCompany} ${item.carName}`)
+    )].slice(0, 8);
 
-    // Perform fuzzy search on the provided search term
-    const results = fuse.search(searchTerm).map((result) => result.item);
-
-    // Create a Set to store unique suggestions, ensuring no duplicates
-    const uniqueSuggestions = new Set(
-      results.map((suggestion) => `${suggestion.carCompany} ${suggestion.carName}`)
-    );
-
-    // Return the unique suggestions as an array
-    res.json([...uniqueSuggestions]);
+    return res.json(uniqueSuggestions);
   } catch (error) {
-    console.error("Error fetching suggestions:", error.message); // Improved error logging
-    res.status(500).json({ error: "Internal Server Error" });
+    console.error('Error fetching suggestions:', error.message);
+    return errorResponse(res, 'Internal server error', 500);
   }
 };
 
@@ -140,79 +128,65 @@ async function handleLocationLangLong(req, res) {
 }
 
 async function handleBuyUsedCarPage(req, res) {
-  let cityName = req.session.locationName || "New Delhi"; // Default to "New Delhi" if no location is provided
-  let budget = parseInt(req.query.budget) || 100000; // Default budget to 100000 and ensure it's a number
-  let carInfo;
-  let showReset = false;
-  let count;
-  let sortBy = req.query.sortby || "Best Match";
-  let userSetBudget = false; // To track if the user set a custom budget
-  let sortCriteria = {}; // Sort criteria, default to "Best Match"
+  const cityName = sanitizeText(req.session.locationName || 'New Delhi');
+  const budget = Number.parseInt(req.query.budget, 10) || 100000;
+  const sortBy = sanitizeText(req.query.sortby || 'Best Match');
+  const userSetBudget = req.query.userSetBudget === 'true';
+  const { currentPage, pageLimit, skip } = getPagination(req.query.page, 9, 24);
 
-  let dbQuery = { city: cityName }; // Initialize dbQuery with city filter
+  const dbQuery = { city: cityName };
+  const sortMap = {
+    'Recently Added': { createdAt: -1 },
+    'Low To High': { carPrice: 1 },
+    'High To Low': { carPrice: -1 },
+    'Best Match': { createdAt: -1 },
+  };
+  const sortCriteria = sortMap[sortBy] || sortMap['Best Match'];
 
-  // Input validation for budget
-  if (isNaN(budget) || budget <= 0) {
-    console.error("Invalid budget value:", budget);
-    req.flash("error", "Something went wrong")
+  if (Number.isNaN(budget) || budget <= 0) {
+    req.flash('error', 'Invalid budget value.');
     return res.status(400).redirect(req.get('Referrer') || '/');
   }
 
-  // Input validation for userSetBudget
-  if (req.query.userSetBudget === "true" && budget === 200000) {
-    userSetBudget = true;
-  }
+  const search = sanitizeText(req.query.search || '');
+  if (search) {
+    const searchTerms = search
+      .split(' ')
+      .map((term) => sanitizeText(term.toLowerCase()))
+      .filter(Boolean);
 
-  // Input validation and sanitization for search query
-  if (req.query.search) {
-    const searchTerms = req.query.search
-      .split(" ")
-      .map((term) => term.trim().toLowerCase())
-      .filter((term) => term); // Remove any empty terms
-
-    if (searchTerms.length > 0) {
+    if (searchTerms.length) {
       dbQuery.$or = [
-        { carCompany: { $regex: searchTerms.join("|"), $options: "i" } },
-        { carName: { $regex: searchTerms.join("|"), $options: "i" } },
+        { carCompany: { $regex: searchTerms.join('|'), $options: 'i' } },
+        { carName: { $regex: searchTerms.join('|'), $options: 'i' } },
       ];
     }
   }
 
-  // Budget filtering
   if (userSetBudget || budget !== 100000) {
-    dbQuery.carPrice = { $lt: budget }; // Apply budget filter
+    dbQuery.carPrice = { $lte: budget };
   }
 
-  // Car brand filtering
   if (req.query.carbrand) {
-    const carBrands = Array.isArray(req.query.carbrand)
-      ? req.query.carbrand
-      : [req.query.carbrand];
+    const carBrands = (Array.isArray(req.query.carbrand) ? req.query.carbrand : [req.query.carbrand])
+      .map((brand) => sanitizeText(brand))
+      .filter(Boolean);
 
-    dbQuery.carCompany = { $in: carBrands }; // Match selected brands
-  }
-
-  // Sorting based on query parameter
-  if (req.query.sortby) {
-    if (sortBy === "Recently Added") {
-      sortCriteria = { createdAt: -1 }; // Sort by recently added
-    } else if (sortBy === "Low To High") {
-      sortCriteria = { carPrice: 1 }; // Sort by price, low to high
-    } else if (sortBy === "High To Low") {
-      sortCriteria = { carPrice: -1 }; // Sort by price, high to low
+    if (carBrands.length) {
+      dbQuery.carCompany = { $in: carBrands };
     }
   }
 
   try {
-    // Fetch car info and document count
-    carInfo = await product.find(dbQuery).sort(sortCriteria).limit(50); // Limit results for performance
-    count = await product.countDocuments(dbQuery);
+    const [carInfo, count] = await Promise.all([
+      product.find(dbQuery).sort(sortCriteria).skip(skip).limit(pageLimit).lean(),
+      product.countDocuments(dbQuery),
+    ]);
 
-    // Show reset option if filters are applied
-    showReset =
-      Object.keys(dbQuery).length > 1 || Object.keys(sortCriteria).length > 0;
+    const totalPages = Math.max(Math.ceil(count / pageLimit), 1);
+    const showReset = Object.keys(dbQuery).length > 1 || sortBy !== 'Best Match';
 
-    res.render("buyusedcar", {
+    res.render('buyusedcar', {
       carInfo,
       budget,
       queryParams: req.query,
@@ -220,11 +194,13 @@ async function handleBuyUsedCarPage(req, res) {
       cityName,
       count,
       sortBy,
-      activePage: "buyusedcar",
+      currentPage,
+      totalPages,
+      activePage: 'buyusedcar',
     });
   } catch (err) {
-    console.error("Error fetching car data:", err);
-    req.flash("error", "Something went wrong")
+    console.error('Error fetching car data:', err);
+    req.flash('error', 'Something went wrong');
     res.status(500).redirect(req.get('Referrer') || '/');
   }
 }

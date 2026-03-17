@@ -5,29 +5,34 @@ const product = require("../models/productModel");
 const otpGenerator = require("otp-generator");
 var nodemailer = require("nodemailer");
 const admin = require("../models/adminModel")
+const { sanitizeText } = require('../utils/requestUtils');
 
 async function handleSignup(req, res) {
   // Basic input validation
-  if (!req.body.email || !req.body.password || !req.body.name) {
+  const email = sanitizeText(req.body.email || '').toLowerCase();
+  const password = req.body.password || '';
+  const name = sanitizeText(req.body.name || '');
+
+  if (!email || !password || !name) {
     req.flash("error", "Email, password, and name are required");
     return res.redirect(req.get('Referrer') || '/');;
   }
 
   try {
     // Check if the email already exists
-    const userExists = await user.findOne({ email: req.body.email }).exec();
+    const userExists = await user.findOne({ email }).exec();
     if (userExists) {
       req.flash("error", "Email already exists");
       return res.redirect(req.get('Referrer') || '/');;
     }
 
     // Hash the password
-    const hash = await bcrypt.hash(req.body.password, 12);
+    const hash = await bcrypt.hash(password, 12);
 
     // Create a new user instance
     const newUser = new user({
-      name: req.body.name,
-      email: req.body.email,
+      name,
+      email,
       username: req.body.username, // Optional: Include if required
       password: hash,
     });
@@ -72,18 +77,21 @@ async function handleSignup(req, res) {
 
 async function handleLogin(req, res) {
   try {
+    const email = sanitizeText(req.body.email || '').toLowerCase();
+    const password = req.body.password || '';
+
     // Validate request body
-    if (!req.body.email || !req.body.password) {
+    if (!email || !password) {
       req.flash("error", "Email and password are required");
       return res.redirect(req.get('Referrer') || '/');;
     }
 
     // Check if the user is trying to login as an admin
-    if (req.body.email === "ashish@gmail.com") {
-      const adminUser = await admin.findOne({ email: req.body.email });
+    if (email === "ashish@gmail.com") {
+      const adminUser = await admin.findOne({ email });
       
       if (adminUser && adminUser.isAdmin) { // Ensure admin is found and is an admin
-        const isMatch = await bcrypt.compare(req.body.password, adminUser.password);
+        const isMatch = await bcrypt.compare(password, adminUser.password);
         
         if (isMatch) {
           req.session.adminId = adminUser._id;
@@ -101,7 +109,7 @@ async function handleLogin(req, res) {
     }
 
     // Handle normal user login
-    const foundUser = await user.findOne({ email: req.body.email }).select('+password').exec();
+    const foundUser = await user.findOne({ email }).select('+password').exec();
     
     if (!foundUser) {
       req.flash("error", "Invalid email or password");
@@ -109,7 +117,7 @@ async function handleLogin(req, res) {
     }
 
     // Compare passwords using bcrypt
-    const isMatch = await bcrypt.compare(req.body.password, foundUser.password);
+    const isMatch = await bcrypt.compare(password, foundUser.password);
     if (!isMatch) {
       req.flash("error", "Invalid email or password");
       return res.redirect(req.get('Referrer') || '/');;
