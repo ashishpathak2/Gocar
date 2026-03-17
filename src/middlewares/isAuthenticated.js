@@ -1,39 +1,24 @@
-const { verifyToken } = require('../utils/generateJwtToken');
-
-function getSessionUserId(req) {
-  return req.session?.localUserId || req.session?.passport?.user?._id || req.session?.passport?.user;
-}
-
 function isAuthenticated(req, res, next) {
-  const sessionUserId = getSessionUserId(req);
-
-  if (req.isAuthenticated?.() || sessionUserId) {
-    return next();
-  }
-
-  const token = req.cookies?.uid;
-  if (token) {
-    try {
-      verifyToken(token);
-      return next();
-    } catch (_error) {
-      res.clearCookie('uid');
+    // Check if user is authenticated via session or cookies
+    if (req.isAuthenticated() || req.cookies.uid) {
+        return next();
     }
-  }
 
-  req.flash('error', 'Please login.');
-  return res.redirect(req.get('Referrer') || '/');
+    // Flash an error message and redirect to a login page
+    req.flash("error", "Please login.");
+    res.redirect(req.get('Referrer') || '/'); // Redirect to login page or another appropriate route
 }
 
-function isAdminAuthenticated(req, res, next) {
-  if (req.session?.adminId) {
-    return next();
-  }
-  req.flash('error', 'Page not found');
-  return res.redirect(req.get('Referrer') || '/');
+function isAdminAuthenticated(req,res,next){
+    if(req.session && req.session.adminId){
+        return  next();
+    }
+    req.flash("error", "Page not found");
+    res.redirect(req.get('Referrer') || '/'); // Redirect to login page or another appropriate route
+   
 }
+
 
 module.exports = {
-  isAuthenticated,
-  isAdminAuthenticated,
+    isAuthenticated,isAdminAuthenticated
 };
